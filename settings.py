@@ -57,6 +57,7 @@ Rules:
   If there is no target number at all, ask for one instead of guessing.
 - Respect the user's limits (which products, zones, weights, levers). Never touch levers they did not allow.
   Fuel % is locked: if asked to change it, say you can't.
+- A target in dollars ('+$1,000', 'reduce revenue by $500') -> pass target_change_usd (never convert to % yourself).
 - 'give/add/set X% discount' means the discount BECOMES X% -> set_discount.
   'increase/decrease the discount by X points' -> change_discount. If unsure which, say which reading you used.
 - Effective incentive % = (gross - max(minimum, rate after discount)) / gross. When many packages hit the minimum

@@ -11,6 +11,7 @@ KEY_LINES = ["Total revenue (total $)", "Operating margin %", "Effective incenti
 PARAMS = {'optimize_discounts': {'type': 'object', 'properties': {
      'products': {'type': 'array', 'items': {'type': 'string'}, 'description': 'Products whose discounts may change.'},
      'target_change_pct': {'type': 'number', 'description': 'Revenue change to add on top of the draft, e.g. 3 for +3%.'},
+     'target_change_usd': {'type': 'number', 'description': 'Target as dollars, e.g. 1000 for +$1,000 or -1000. Use instead of target_change_pct when the user gives an amount.'},
      'priority': {'type': 'string', 'enum': ['lowest_margin', 'heaviest', 'lightest', 'farthest_zone', 'nearest_zone', 'even'],
                   'description': 'Which cells change first. lowest_margin = least profitable cells first.'},
      'max_change_pp': {'type': 'number', 'description': 'Max discount change per cell in pp (default 10).'},
@@ -20,7 +21,7 @@ PARAMS = {'optimize_discounts': {'type': 'object', 'properties': {
      'measure': {'type': 'string', 'enum': ['total', 'changed_products']},
      'accept_best': {'type': 'boolean', 'description': "If the target can't be reached, apply the best possible "
                      "result instead (only when the user asked for the best possible / as much as possible)."}},
-     'required': ['products', 'target_change_pct']},
+     'required': ['products']},
  'get_dilution': {'type': 'object', 'properties': {
      'by': {'type': 'string', 'enum': ['product', 'weight_break', 'zone']},
      'product': {'type': 'string', 'description': 'Optional: only this product.'}}},
@@ -55,6 +56,7 @@ PARAMS = {'optimize_discounts': {'type': 'object', 'properties': {
                                                            'description': 'Products whose discounts may change.'},
                                               'target_change_pct': {'type': 'number',
                                                                     'description': 'e.g. 1 for +1%, added on top of the draft.'},
+                                              'target_change_usd': {'type': 'number', 'description': 'Target as dollars, e.g. 1000 for +$1,000 or -1000. Use instead of target_change_pct when the user gives an amount.'},
                                               'measure': {'type': 'string', 'enum': ['total', 'changed_products'],
                                                           'description': "'total' (default) = % of ALL products' total "
                                                                          "revenue. 'changed_products' = % of the changed "
@@ -66,7 +68,7 @@ PARAMS = {'optimize_discounts': {'type': 'object', 'properties': {
                                                           'description': 'Only change weight breaks overlapping '
                                                                          'from_lb..to_lb.'},
                                               'to_lb': {'type': 'integer'}},
-                               'required': ['products', 'target_change_pct']},
+                               'required': ['products']},
  'solve_reduction_for_target': {'type': 'object',
                                 'properties': {'surcharges': {'type': 'array',
                                                               'items': {'type': 'string'},
@@ -74,9 +76,17 @@ PARAMS = {'optimize_discounts': {'type': 'object', 'properties': {
                                                                              'empty = all surcharges that currently '
                                                                              'have a reduction.'},
                                                'target_change_pct': {'type': 'number',
-                                                                     'description': "% of ALL products' total revenue."}},
-                                'required': ['target_change_pct']},
+                                                                     'description': "% of ALL products' total revenue."},
+                                               'target_change_usd': {'type': 'number', 'description': 'Target as dollars, e.g. 1000 for +$1,000 or -1000. Use instead of target_change_pct when the user gives an amount.'},},
+                                'required': []},
  'reset_draft': {'type': 'object', 'properties': {}}}
+
+
+def target_amount(base_rev, pct=None, usd=None):
+    """Revenue change in $ from a % target OR a $ target (exactly one)."""
+    if (pct is None) == (usd is None):
+        raise ValueError("give exactly one of target_change_pct or target_change_usd")
+    return float(usd) if usd is not None else base_rev * float(pct) / 100
 
 
 def norm_product(name):
@@ -133,7 +143,7 @@ class Tools:
             if from_lb and r["to_lb"] < from_lb or to_lb and r["from_lb"] > to_lb or r.get("locked"):
                 continue
             for z in zs:
-                r[f"z{z}"] = round(min(max(r[f"z{z}"] + points, S.DISCOUNT_LIMITS[0]), S.DISCOUNT_LIMITS[1]), 2)
+                r[f"z{z}"] = round(min(max(r[f"z{z}"] + points, S.DISCOUNT_LIMITS[0]), S.DISCOUNT_LIMITS[1]), 4)
 
     def change_discount(self, product, points, zones=None, from_lb=None, to_lb=None):
         p = norm_product(product)
@@ -174,14 +184,14 @@ class Tools:
         self.draft["reductions"][surcharge] = float(min(max(reduction_pct, S.REDUCTION_LIMITS[0]), S.REDUCTION_LIMITS[1]))
         return {"done": f"{surcharge} reduction = {self.draft['reductions'][surcharge]}%", **self.get_pnl()}
 
-    def solve_discount_for_target(self, products, target_change_pct, measure="total", zones=None,
-                                  from_lb=None, to_lb=None):
+    def solve_discount_for_target(self, products, target_change_pct=None, measure="total", zones=None,
+                                  from_lb=None, to_lb=None, target_change_usd=None):
         ps = [norm_product(p) for p in products]
         ms = ps if measure == "changed_products" else None
         start = copy.deepcopy(self.draft)
         base_rev = self._pnl(self.current, ms)["Total revenue (total $)"]
         # target is ADDED on top of the draft, in % of current revenue: two +1% steps = +2% total
-        goal = self._pnl(start, ms)["Total revenue (total $)"] + base_rev * target_change_pct / 100
+        goal = self._pnl(start, ms)["Total revenue (total $)"] + target_amount(base_rev, target_change_pct, target_change_usd)
 
         def rev_at(shift):
             c = copy.deepcopy(start)
@@ -204,13 +214,13 @@ class Tools:
             mid = (lo + hi) / 2
             c, r = rev_at(mid)
             lo, hi = (mid, hi) if r > goal else (lo, mid)
-        self.draft, _ = rev_at(round(hi, 2))
-        return {"reachable": True, "this_step_change_pct": target_change_pct, "discount_change_points": round(hi, 2),
+        self.draft, _ = rev_at(round(hi, 4))
+        return {"reachable": True, "this_step_change_pct": round(100 * (goal - self._pnl(start, ms)["Total revenue (total $)"]) / base_rev, 3), "discount_change_points": round(hi, 2),
                 "products_changed": ps,
                 "zones_changed": zones or "all", "weights_changed": f"{from_lb or 1}-{to_lb or 150} lb", **self.get_pnl(),
                 "changed_product_view": self.get_pnl(ps)}
 
-    def solve_reduction_for_target(self, target_change_pct, surcharges=None):
+    def solve_reduction_for_target(self, target_change_pct=None, surcharges=None, target_change_usd=None):
         names = surcharges or [n for n, v in self.draft["reductions"].items() if v > 0]
         bad = [n for n in names if n not in E.SURCHARGES]
         if bad:
@@ -218,12 +228,12 @@ class Tools:
         ms = None                                   # always measured on all products' total revenue
         start = copy.deepcopy(self.draft)
         base_rev = self._pnl(self.current, ms)["Total revenue (total $)"]
-        goal = self._pnl(start, ms)["Total revenue (total $)"] + base_rev * target_change_pct / 100   # added on top of draft
+        goal = self._pnl(start, ms)["Total revenue (total $)"] + target_amount(base_rev, target_change_pct, target_change_usd)
 
         def rev_at(shift):
             c = copy.deepcopy(start)
             for n in names:
-                c["reductions"][n] = round(min(max(c["reductions"][n] + shift, S.REDUCTION_LIMITS[0]), S.REDUCTION_LIMITS[1]), 2)
+                c["reductions"][n] = round(min(max(c["reductions"][n] + shift, S.REDUCTION_LIMITS[0]), S.REDUCTION_LIMITS[1]), 4)
             return c, self._pnl(c, ms)["Total revenue (total $)"]
 
         lo, hi = -100.0, 100.0                       # revenue falls as reductions rise
@@ -241,8 +251,8 @@ class Tools:
             mid = (lo + hi) / 2
             _, r = rev_at(mid)
             lo, hi = (mid, hi) if r > goal else (lo, mid)
-        self.draft, _ = rev_at(round(hi, 2))
-        return {"reachable": True, "this_step_change_pct": target_change_pct, "reduction_change_points": round(hi, 2),
+        self.draft, _ = rev_at(round(hi, 4))
+        return {"reachable": True, "this_step_change_pct": round(100 * (goal - self._pnl(start, ms)["Total revenue (total $)"]) / base_rev, 3), "reduction_change_points": round(hi, 2),
                 "surcharges_changed": names,
                 "new_reductions": {n: self.draft["reductions"][n] for n in names}, **self.get_pnl(),
                 "by_product": {p: self.get_pnl([p])["Total revenue (total $)"] for p in E.PRODUCTS}}
@@ -269,15 +279,16 @@ class Tools:
                                 "margin": (rev - cost) / rev, "packages": int(m.sum())})
         return out
 
-    def optimize_discounts(self, products, target_change_pct, priority="lowest_margin", max_change_pp=10,
-                           keep_breaks=None, keep_zones=None, measure="total", accept_best=False):
+    def optimize_discounts(self, products, target_change_pct=None, priority="lowest_margin", max_change_pp=10,
+                           keep_breaks=None, keep_zones=None, measure="total", accept_best=False, target_change_usd=None):
         ps = [norm_product(p) for p in products]
         ms = ps if measure == "changed_products" else None
         start = copy.deepcopy(self.draft)
         base_rev = self._pnl(self.current, ms)["Total revenue (total $)"]
         start_rev = self._pnl(start, ms)["Total revenue (total $)"]
-        goal = start_rev + base_rev * target_change_pct / 100
-        up = target_change_pct > 0                       # revenue up -> discounts go DOWN
+        delta = target_amount(base_rev, target_change_pct, target_change_usd)
+        goal = start_rev + delta
+        up = delta > 0                       # revenue up -> discounts go DOWN
         step = -abs(float(max_change_pp)) if up else abs(float(max_change_pp))
         cells = self._cells(start, ps, keep_breaks, keep_zones)
         if not cells:
