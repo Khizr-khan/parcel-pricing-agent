@@ -4,4 +4,3 @@ numpy
 openai
 python-dotenv
 openpyxl
-matplotlib>=3.7

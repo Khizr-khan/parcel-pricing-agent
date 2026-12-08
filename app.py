@@ -294,26 +294,6 @@ else:
         st.dataframe(table.style.apply(style, axis=1), hide_index=True, width="stretch",
                      height=35 * (len(table) + 1) + 3)
 
-        # ---- dilution: total revenue change % by weight break x zone ----
-        new_k, old_k = ("Agent draft", "Current") if "Agent draft" in cols else ("Current", "Starting")
-        a, b = E.price(P, cols[old_k]), E.price(P, cols[new_k])
-        g = P[["product", "zone", "billable_lb"]].copy()
-        g["band"] = pd.cut(g.billable_lb, [0, 5, 10, 20, 50, 150],
-                           labels=["1-5 lb", "6-10 lb", "11-20 lb", "21-50 lb", "51-150 lb"])
-        g["old"], g["new"] = a.total_rev.values, b.total_rev.values
-        g = g[mask] if sel is None else g[mask & (g["product"] == sel[0]).values]
-        st.subheader(f"Dilution: {new_k} vs {old_k}")
-        st.caption("Dilution = (new total revenue − old) ÷ old, same volume. Positive = revenue up.")
-        if (g.new - g.old).abs().sum() < 0.005:
-            st.write("No change.")
-        else:
-            piv = g.groupby(["band", "zone"], observed=True)[["old", "new"]].sum()
-            dil = (100 * (piv.new / piv.old - 1)).unstack("zone")
-            dil.columns = [f"Zone {z}" for z in dil.columns]
-            tot = 100 * (g.new.sum() / g.old.sum() - 1)
-            st.dataframe(dil.style.format("{:+.2f}%", na_rep="")
-                         .background_gradient(cmap="RdYlGn", vmin=-10, vmax=10, axis=None), width="stretch")
-            st.write(f"Total dilution: **{tot:+.2f}%** (${g.new.sum() - g.old.sum():+,.0f})")
 
     with right:
         st.subheader("Pricing agent")
